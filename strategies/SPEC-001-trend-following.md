@@ -8,13 +8,13 @@
 | Issue | #3 |
 | Implementation | `systrade.strategies.target_signals` |
 
-Status stays **draft** until the owner approves this file. The function implements sections 3, 4 and 5's timing. Position sizing, the liquidity note, costs and the evaluation plan are binding for later milestones (M4, M5, M6). They are not code in this change. No backtest has been run. No parameter has been chosen by looking at results.
+The owner chose the exit on 2026-12-15: an ATR trailing stop. The entry is unchanged. This text is that choice. It is not merged. The function implements sections 3, 4 and 5. Position sizing, the liquidity note, costs and the evaluation plan bind M4, M5 and M6. They are not code in this change. No backtest has been run. No parameter was chosen by looking at results.
 
-Free parameters: **2** (`trend_window`, `breakout_window`). Nothing else in this document is searched.
+Free parameters: **4** (`trend_window`, `breakout_window`, `atr_window`, `atr_multiple`). Nothing else in this document is searched.
 
 ## 1. Hypothesis
 
-US stock and ETF prices often keep drifting in the same direction for weeks or months. A long-only rule that buys a new short-term high only while price is still above a slow average, and that gets out when that average is lost, tries to stay with that drift and to be flat in a lasting decline. The behaviour can persist because many holders add to winners and are slow to leave losers. It can fail when prices chop sideways and new highs reverse, and it can fail on a €2,000 account if the stop is so wide that the risk budget buys no shares.
+US stock and ETF prices often keep drifting in the same direction for weeks. A long-only rule that buys a new short-term high only while price is still above a slow average, and that gets out when price finishes below a stop trailed under the highest close since entry, tries to stay with that drift and to leave when the drift breaks. The behaviour can persist because many holders add to winners and are slow to leave losers. It can fail when ranges expand and the trail, which never moves down, is hit by an ordinary day. On a €2,000 account the trail is also the risk unit: 1% of equity is €20, and the share count follows from `k × ATR` at the entry close.
 
 ## 2. Universe
 
@@ -26,65 +26,74 @@ Liquidity: every name on that list is treated as eligible. The signal function d
 
 ## 3. Data
 
-Signals read **adjusted** closes (`close_adj`) only. The average and the breakout are comparisons inside that series, so a later split scales both sides and does not by itself flip a past signal. Fills, when a backtest exists, use **raw** opens (`open_raw`). This function does not fill.
+Signals read adjusted high, low and close (`high_adj`, `low_adj`, `close_adj`). They do not read the open, raw prices, or volume. The average, the breakout and the true range are all inside the adjusted series, so a later split scales the bars together and does not by itself flip a past comparison of a close with its own mean or its own range. Fills, when a backtest exists, use **raw** opens (`open_raw`). This function does not fill.
 
-High, low, raw prices and volume are not inputs. A missing, non-positive or non-finite adjusted close is an error. The function does not forward-fill. The caller passes one symbol, sessions unique and in ascending order, after `validate_history` has been read. A bar that validation flagged is not passed in.
+A missing, non-positive or non-finite adjusted high, low or close is an error. So is a high below the low, or a close outside `[low, high]`. The function does not forward-fill. The caller passes one symbol, sessions unique and in ascending order, after `validate_history` has been read. A bar that validation flagged is not passed in.
 
 ## 4. Signal rules
 
-Sessions are numbered `t = 0, 1, 2, ...` in the order of the rows. `c[t]` is `close_adj` on that row.
+Sessions are numbered `t = 0, 1, 2, ...` in the order of the rows. `h[t]`, `l[t]` and `c[t]` are `high_adj`, `low_adj` and `close_adj`.
 
 **Indicators**
 
-- `SMA(t, n)` is the arithmetic mean of `c[t - n + 1]` through `c[t]`, including today. It is defined only when `t >= n - 1`. It is not an exponential average, and it does not divide by `n - 1`.
-- `PriorHigh(t, m)` is the maximum of `c[t - m]` through `c[t - 1]`. Today is not included. It is defined when those `m` closes exist.
+- `SMA(t, n)` is the arithmetic mean of `c[t - n + 1]` through `c[t]`, including today. It is defined only when `t >= n - 1`. It is not an exponential average, and it does not divide by `n - 1`. On daily bars, `n = 200` is the 200-day simple moving average: 200 trading sessions, not 200 calendar days.
+- `PriorHigh(t, m)` is the maximum of `c[t - m]` through `c[t - 1]`. Today is not included.
+- True range, on adjusted high, low and close:
+
+  - `TR[0] = h[0] - l[0]`
+  - For `t >= 1`, `TR[t] = max(h[t] - l[t], abs(h[t] - c[t - 1]), abs(l[t] - c[t - 1]))`
+
+- `ATR(t, p)` is the arithmetic mean of `TR[t - p + 1]` through `TR[t]`, including today. It is defined only when `t >= p - 1`. It is **not** Wilder smoothing. There is no seed and no recursive update. A bar leaves the average as soon as it is more than `p` sessions ago.
 
 **Target**
 
 The output on row `t` is a target position in `{0, 1}`. `0` is flat. `1` is long. It is never short, and it is never a share count. An unchanged `1` means "stay long", not "buy more". There is no pyramiding and no cooldown.
 
-Let `n = trend_window` and `m = breakout_window`. Start flat before the first row. Then, for each `t`:
+Let `n = trend_window`, `m = breakout_window`, `p = atr_window` and `k = atr_multiple`. Start flat before the first row. `peak` and `stop` exist only while the position is long. Then, for each `t`:
 
-- If `t < n - 1`, the target is `0`.
-- If the previous target is `0`, the target becomes `1` only when both are true: `c[t] > SMA(t, n)` and `c[t] > PriorHigh(t, m)`.
-- If the previous target is `1`, the target becomes `0` only when `c[t] < SMA(t, n)`. A pullback that stays at or above the average does not exit. The breakout is not re-checked while long.
-- Otherwise the target stays what it was.
+1. If `t < n - 1` or `t < p - 1` or `t < m`, the target is `0`.
+2. If the position coming into the bar is flat, the target becomes `1` only when both entry tests are true: `c[t] > SMA(t, n)` and `c[t] > PriorHigh(t, m)`. On that entry bar set `peak = c[t]` and `stop = peak - k * ATR(t, p)`. Do not test the exit on the entry bar.
+3. If the position coming into the bar is long, the average is not consulted. Update `peak = max(peak, c[t])`, then `stop = max(stop, peak - k * ATR(t, p))`. The stop never falls. The target becomes `0` only when `c[t] < stop`. Do not test a new entry on an exit bar.
+4. Otherwise the target stays what it was.
 
-Equality does not flip the target. `c[t] == SMA(t, n)` does not enter and does not exit. `c[t] == PriorHigh(t, m)` is not a breakout.
+Equality does not flip the target. `c[t] == SMA(t, n)` does not enter. `c[t] == PriorHigh(t, m)` is not a breakout. `c[t] == stop` does not exit.
 
-The same bar cannot exit and re-enter: exit needs `c[t] < SMA` and entry needs `c[t] > SMA`.
+The 200-session average is an entry filter only. A long position stays on after the close falls through that average, until step 3 fires.
 
 **Stop loss**
 
-The exit above is the stop. There is no second stop and no resting order at the moving-average price. The average is in adjusted units, so it is not a quote that can be sent to a market. Losing the average is discovered at the close and is acted on at the next raw open, which can be far through the level.
+The stop in step 3 is the only exit. There is no second stop and no exit when the close loses the 200-session average. The stop is in adjusted units, so it is not a quote that can be sent to a market. It is evaluated at the close. The sell, when a backtest exists, is at the next raw open, which can be far through the level. Nothing is filled at the stop price itself.
 
 ## 5. Timing and execution
 
-- Signal computed at: the close of day `t`, from adjusted closes up to and including `t`.
+- Signal computed at: the close of day `t`, from adjusted high, low and close up to and including `t`. Today's true range and today's close are in today's ATR and today's peak. No later bar is.
 - The number stored on row `t` is that decision. It is not shifted onto row `t + 1`.
 - Order type and fill: a change in the target is a market order at the next session's open. A buy (target changes from 0 to 1) fills at `open_raw * (1 + 0.0005)`. A sell (target changes from 1 to 0) fills at `open_raw * (1 - 0.0005)`. This package does not submit that order.
 - If the next stored bar is not the next NYSE session, there is no fill. The hole has to be resolved in the data. The order is not silently moved to a later open.
 - A session with raw volume 0 is not a valid input (validation already flags it) and is not a fill.
-- A halt, or a gap through the exit, still fills at the next raw open or not at all. Nothing is filled at the average itself.
-- Changing any close after `t` must not change the target on `t` or on any earlier row. Changing the close on `t` may change the target on `t`.
+- A halt, or a gap through the stop, still fills at the next raw open or not at all.
+- Changing any high, low or close after `t` must not change the target on `t` or on any earlier row. Changing bar `t` may change the target on `t`. That includes a future bar that would have raised the trailing peak or the ATR: it must not move today's stop.
 
 ## 6. Position sizing and risk
 
-Not computed by `target_signals`. M4/M6 must use this rule and must not invent another.
+Not computed by `target_signals`. M4/M6 must use this rule and must not invent another. Size once, on the entry bar. Do not add shares when the stop ratchets up later, and do not resize to the tighter stop.
 
-On a bar where the target goes from `0` to `1`:
+On a bar where the target goes from `0` to `1`, the stop distance is `k * ATR(t, p)` in adjusted points. That distance is known at the signal close, before the fill.
 
-- `gap = (c[t] - SMA(t, n)) / c[t]`. This is a return, so it can be applied to a raw fill.
-- `stop_fraction = max(gap, 0.02)`. The 2% floor is fixed. It stops a tiny gap from sizing a huge position. It is not searched.
+- If `ATR(t, p)` is 0, skip the entry. There is no risk unit to divide by.
+- `stop_fraction = k * ATR(t, p) / c[t]`. This is a return, so it can be applied to a raw fill.
 - `expected_fill = open_raw[t + 1] * (1 + 0.0005)`, the raw open plus the entry slippage from section 5.
-- EUR risk budget = 1% of current equity (programme cap in `AccountConfig`; €20 on the €2,000 starting capital).
+- Risk per share in USD = `expected_fill * stop_fraction`, which is `k * ATR` translated onto the raw fill.
+- EUR risk budget = 1% of current equity (programme cap in `AccountConfig`). On the €2,000 starting capital that budget is €20.
 - USD risk budget = that EUR amount times the dollars-per-euro rate known at the close of day `t`. If that rate is not in the data, do not size and do not assume the rate is 1.
-- `shares = floor(USD risk budget / (expected_fill * stop_fraction))`.
+- `shares = floor(USD risk budget / risk per share)`.
 - Then `shares = min(shares, floor(0.25 * equity_in_usd / expected_fill))`. The 25% cap is per name. Gross exposure across names stays ≤ 100% of equity. No leverage.
 - If `shares < 1`, skip the entry.
 - If the estimated round-trip commission (section 8, two fills) is more than half the EUR risk budget, skip the entry.
 
-At most **4** names may be long at once. The cap is fixed, not searched. Names already long are kept. When more than one new entry qualifies on the same close and there are not enough free slots, take the largest `gap` first. Ties break by symbol in ascending alphabetical order. Extra names are skipped, not queued.
+Worked link, with no market prices: if `stop_fraction` is 0.05, each share risks 5% of the fill, so a €20 budget buys €400 of notional before FX and before the 25% cap. The inputs to that arithmetic are `k`, `ATR`, the adjusted close, the next raw open, and the FX rate. All but the next open are known at the signal close. The next open is known at the fill, which is when the share count is applied.
+
+At most **4** names may be long at once. The cap is fixed, not searched. Names already long are kept. When more than one new entry qualifies on the same close and there are not enough free slots, take the largest `(c[t] - SMA(t, n)) / c[t]` first. Ties break by symbol in ascending alphabetical order. Extra names are skipped, not queued.
 
 An unchanged target of `1` does not add shares. A target of `0` closes the whole position at the next raw open. No partial sale.
 
@@ -92,10 +101,12 @@ An unchanged target of `1` does not add shares. A target of `0` closes the whole
 
 | Name | Default | Allowed range | Rationale |
 |---|---|---|---|
-| `trend_window` | 200 | integers 100 to 250 | Slow trend, about ten months at the default. The range cannot turn it into a short swing average. |
+| `trend_window` | 200 | integers 100 to 250 | Slow trend, about ten months at the default. The 200-day average on daily bars. The range cannot turn it into a short swing average. |
 | `breakout_window` | 20 | integers 10 to 60, and strictly less than `trend_window` | About one month of prior closes. Entry timing only. |
+| `atr_window` | 14 | integers 14 to 20 | Conventional true-range length. Short enough that the stop reacts, long enough that one bar does not set it. Chosen before any backtest. |
+| `atr_multiple` | 3 | real numbers from 2 to 4, inclusive | How far under the peak the stop sits. 2 is tight, 4 is loose, 3 is the middle. Not a fitted optimum. |
 
-`TrendFollowingParams` rejects values outside these ranges, rejects `bool`, and rejects non-integers. Defaults are the only settings used until M5 runs the pre-registered neighbour check below. This milestone does not try other values on market data.
+`TrendFollowingParams` rejects values outside these ranges, rejects `bool`, and rejects non-integers for the three windows. The multiple must be finite. Defaults are the only settings used until M5 runs the pre-registered neighbour check below. This milestone does not try other values on market data.
 
 ## 8. Costs assumed
 
@@ -132,38 +143,41 @@ Benchmarks, same sessions, same cost model: buy-and-hold SPY, and an equal-weigh
 **Reject criteria**, any one is enough:
 
 - Any pass criterion fails on validation, or fails on the single hold-out run.
-- On the in-sample segment, net profit is positive at the default (200, 20) and negative at every other pair in this set: trend window 150 or 250 with breakout 20, and breakout 10 or 40 with trend window 200. That is a spike, not a plateau. These five pairs are the only neighbour check. They are not a search.
-- A past target changes when data after that bar is changed.
+- On the in-sample segment, net profit is positive at the default (200, 20, 14, 3) and negative at every one-at-a-time neighbour: trend 150 or 250; breakout 10 or 40; ATR window 20; multiple 2 or 4. Other knobs stay at the default. That is seven neighbours, not a grid. A spike, not a plateau, rejects. These are not a search.
+- A past target changes when high, low or close after that bar is changed.
 - The code disagrees with sections 4 or 5.
-- Sizing uses a euro amount divided by a dollar price without the FX rate in section 6.
+- Sizing uses a euro amount divided by a dollar price without the FX rate in section 6, or sizes off something other than `k * ATR` at the entry close.
 
 ## 10. Known risks and failure modes
 
-- Holds can last many months, because the exit is the slow average. That is longer than a typical swing of a few days. See the choices section.
-- The distance from price to the 200-session average is often wide. On a €2,000 account, 1% risk then buys zero shares of a high-priced ETF. Those signals are skipped, not forced.
-- Sideways markets produce breakouts that fail. The rule has no extra filter for that.
+- The stop only rises. A quiet bar at a new high tightens it, and the next ordinary day can knock the trade out. Wide ranges loosen a fresh candidate, but the ratchet throws that looser candidate away.
+- The 200-session average does not get the position out. A long can stay on after the close is back under the average.
+- `k × ATR` can still be a large fraction of price. On a €2,000 account, €20 of risk then buys zero shares of an expensive ETF. Those signals are skipped, not forced.
+- There is no intraday stop. A gap through the level is taken at the next open.
+- Sideways markets produce breakouts that reverse inside the trail.
 - The starting universe is survivors chosen in hindsight. A good backtest does not generalise to "stocks" or "the market".
-- Adjusted levels depend on later corporate actions. This rule uses inequalities of closes and their mean, which a uniform split preserves. It does not use the average as a dollar stop in the market.
-- There is no intraday stop. A gap through the exit is taken at the next open.
+- This ATR is a simple mean. It will not match a Wilder ATR bar for bar. Treating a mismatch as a bug would change the spec.
 - Costs and FX can dominate a one-share position. That is a reason to reject the strategy, not a reason to raise the 1% risk cap.
 - No parameter in this file has been fitted. Fitting them on the evaluation segments is a breach of the plan.
 
 ## 11. Choices for owner review
 
-The issue's baseline was: price above its 200-day average, and either a 50/200 crossover or a 20-day breakout; exit on a trend break or an ATR trailing stop. The choice below is a proposal. Swap it before merge if you want a different one. Do not merge this pull request on the assumption that the choice is already approved.
+The owner chose the exit on 2026-12-15. This section records that choice and the alternatives that were not taken. It is not an open menu.
 
-**Chosen.** Long only when the adjusted close is above its 200-session average **and** above the highest adjusted close of the previous 20 sessions. Exit when the adjusted close finishes back below that 200-session average. Two parameters.
+**Chosen.** Long only when the adjusted close is above its 200-session average **and** above the highest adjusted close of the previous 20 sessions. Exit only when the adjusted close finishes below the ATR trailing stop in section 4: highest adjusted close since entry, minus `k` times the simple-mean ATR, ratcheting up only. Four parameters.
 
 **Not chosen**
 
-1. **50/200 crossover entry**, with the same 200-session filter. A cross of the 50-session average through the 200 fires rarely and the position can stay on for many months, which sits further from a swing horizon than a 20-session high does. The cross also overlaps the filter: once the 50 is above the 200, price is often already above the 200, so the extra clause does less work. Prefer this if you want fewer, slower trades and are willing to drop the breakout.
-2. **ATR trailing stop** instead of the average as the exit. A multiple of the average true range is a tighter stop, so the €20 risk budget is more likely to buy at least one share, and holds are shorter. It was left out because it spends two more parameters (the true-range length and the multiple) and because "ATR" is easy to implement two ways (Wilder smoothing versus a plain mean). Prefer this if the main objection to the chosen exit is share size on a €2,000 account. A swap should define the true range on adjusted high, low and close, name which smoothing, and keep the total free parameters at 4 or fewer.
-3. **Exit at the 20-session low** (a channel), which the issue did not list. That would make the breakout window do both entry and exit and would whipsaw more. It is recorded so it is not introduced later as a silent change.
+1. **Exit when the adjusted close finishes below the 200-session average.** This was the first draft's only exit. It is rejected. The average stays an entry filter, so there is one exit rule, the trail. The trail is also what makes €20 of risk computable at entry: the distance is `k × ATR`, not the gap from the close down to the slow average. That gap was often wide enough that the €20 budget bought no shares.
+2. **50/200 crossover entry**, instead of the 20-session high. A cross of the 50-session average through the 200 fires rarely and the position can stay on for many months. The cross also overlaps the filter. The entry stays the 20-session high.
+3. **Wilder smoothing for the ATR.** Not used. Wilder's average needs a seed and then depends on every earlier bar, so two careful implementations disagree on the seed. The ATR in section 4 is the plain mean of the last `atr_window` true ranges on adjusted high, low and close. Switching to Wilder later is a changelog entry, not a correction.
+4. **Exit at the 20-session low** (a channel). Not used. The breakout window would then do both entry and exit.
 
-Fixed limits that were deliberately kept out of the parameter table: 1% risk per trade, 2% minimum stop fraction, 25% maximum weight, 4 positions, long only, no leverage. Promoting any of them into the table means dropping the search elsewhere so the strategy still has at most 4 free parameters.
+Fixed limits kept out of the parameter table: 1% risk per trade (€20 on €2,000), 25% maximum weight, 4 positions, long only, no leverage. Promoting any of them into the table means dropping a search elsewhere so the strategy still has at most 4 free parameters.
 
 ## Changelog
 
 | Date | Change | Reason | Seen results before change? |
 |---|---|---|---|
-| 2026-12-15 | Initial draft | Issue #3 | no |
+| 2026-12-15 | Initial draft. Exit was a close back under the 200-session average. | Issue #3 | no |
+| 2026-12-15 | Exit replaced by the ATR trailing stop in section 4. The average is an entry filter only. Sizing uses `k × ATR` at entry. | Owner review: choose the ATR stop and drop the average exit | no |
