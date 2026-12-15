@@ -6,8 +6,8 @@ This is an initial outline. The detailed curriculum comes in M8 ([#8](https://gi
 |---|---|---|---|---|
 | 1 | Environment, Git workflow, Python/pandas for time series | M1, M10 | Foundation PR merged; first journal entry | 🟨 |
 | 2 | Market data: OHLCV, adjustments, data quality | M2 | Validated data cache for the universe | ⬜ |
-| 3 | Trend-following theory; writing a spec | M3 | SPEC-001 approved | ⬜ |
-| 4 | Implementing signals; look-ahead bias | M3 | SPEC-001 implemented with tests | ⬜ |
+| 3 | Trend-following theory; writing a spec | M3 | SPEC-001 approved | 🟨 |
+| 4 | Implementing signals; look-ahead bias | M3 | SPEC-001 implemented with tests | 🟨 |
 | 5 | Backtest mechanics: fills, costs, sizing | M4 | Engine with golden tests | ⬜ |
 | 6 | Performance metrics and benchmarks | M4 | First full net-of-cost backtest report | ⬜ |
 | 7 | Overfitting, out-of-sample testing, walk-forward | M5 | Walk-forward report for SPEC-001 | ⬜ |
