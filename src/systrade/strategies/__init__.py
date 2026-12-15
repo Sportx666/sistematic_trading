@@ -1,1 +1,17 @@
-"""Strategy implementations. Each one must have an approved spec in strategies/ (M3, #3)."""
+"""Strategy implementations.
+
+Each strategy has a spec in ``strategies/``. SPEC-001 records the owner's
+choice of an ATR trailing stop. The signals follow that file.
+"""
+
+from systrade.strategies.trend_following import (
+    TrendFollowingParams,
+    signals_from_ohlc,
+    target_signals,
+)
+
+__all__ = [
+    "TrendFollowingParams",
+    "signals_from_ohlc",
+    "target_signals",
+]
