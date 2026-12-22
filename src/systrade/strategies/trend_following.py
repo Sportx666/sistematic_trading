@@ -170,6 +170,71 @@ def target_signals(
     return pd.Series(signals, index=prices.index, name=TARGET_COLUMN, dtype="int64")
 
 
+def simple_atr(
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
+    window: int,
+) -> tuple[float | None, ...]:
+    """Simple-mean ATR from SPEC-001 section 4. ``None`` until the window is full.
+
+    True range on bar 0 is high minus low. Later bars use the previous close.
+    The average is the arithmetic mean of the last ``window`` true ranges,
+    not Wilder smoothing. This is the same ATR ``signals_from_ohlc`` uses.
+    """
+    _require_int("window", window)
+    if window < 1:
+        raise ValueError("window must be at least 1")
+    n = len(closes)
+    if len(highs) != n or len(lows) != n:
+        raise ValueError("high, low and close must have the same length")
+    high_values = [_as_price(high, index, "high") for index, high in enumerate(highs)]
+    low_values = [_as_price(low, index, "low") for index, low in enumerate(lows)]
+    close_values = [_as_price(close, index, "close") for index, close in enumerate(closes)]
+    true_ranges: list[float] = []
+    previous_close = 0.0
+    values: list[float | None] = []
+    range_sum = 0.0
+    for t, (high, low, close) in enumerate(zip(high_values, low_values, close_values, strict=True)):
+        if high < low:
+            raise ValueError(f"high at position {t} must be >= low")
+        if not low <= close <= high:
+            raise ValueError(f"close at position {t} must lie between low and high")
+        if t == 0:
+            true_range = high - low
+        else:
+            true_range = max(high - low, abs(high - previous_close), abs(low - previous_close))
+        true_ranges.append(true_range)
+        range_sum += true_range
+        if t >= window:
+            range_sum -= true_ranges[t - window]
+        previous_close = close
+        if t >= window - 1:
+            values.append(range_sum / window)
+        else:
+            values.append(None)
+    return tuple(values)
+
+
+def simple_sma(closes: Sequence[float], window: int) -> tuple[float | None, ...]:
+    """Arithmetic mean of the last ``window`` closes, including today."""
+    _require_int("window", window)
+    if window < 1:
+        raise ValueError("window must be at least 1")
+    close_values = [_as_price(close, index, "close") for index, close in enumerate(closes)]
+    values: list[float | None] = []
+    close_sum = 0.0
+    for t, close in enumerate(close_values):
+        close_sum += close
+        if t >= window:
+            close_sum -= close_values[t - window]
+        if t >= window - 1:
+            values.append(close_sum / window)
+        else:
+            values.append(None)
+    return tuple(values)
+
+
 def _require_int(name: str, value: int) -> None:
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be an int")
