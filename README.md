@@ -34,6 +34,10 @@ uv run ruff format --check .  # formatting
 uv run mypy                   # type check
 ```
 
+After the universe cache and `data/cache/fx/EURUSD.csv` exist, the in-sample
+SPEC-001 run is `uv run python -m systrade.backtest`. Validation and the
+locked hold-out are not run by that command.
+
 Without uv: `python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"`. This resolves dependency versions fresh, so it is less reproducible than `uv.lock`.
 
 ## Repository layout
@@ -76,6 +80,7 @@ data/                  local data cache (gitignored)
 
 - [Architecture](docs/architecture.md)
 - [Market data](docs/data.md): cache, adjustments, survivorship, free-data limits
+- [Backtest engine](docs/backtest.md): timing, FX, costs, corporate actions
 - [Research standards](docs/research_standards.md): how to avoid fooling yourself
 - [Development workflow](docs/workflow.md): issue → PR → review
 - [Strategy specs](strategies/README.md) · [Journal](journal/README.md) · [Progress tracker](progress/TRACKER.md)

@@ -15,7 +15,8 @@ Do not fill at adjusted prices. An adjusted price is a scaling of history, not a
 
 Adjusted **levels** depend on later corporate actions. The series is anchored so that a bar with no later action keeps its raw OHLC. Adjusted **returns** between two sessions depend only on actions whose ex-date sits inside that window. A return-based signal computed at the close of day *t* does not change if a split or dividend is inserted after *t*. A rule that uses a dollar level ("stop at $100", a moving average in dollars) must not use the adjusted level.
 
-M4 (the backtest) has to follow this contract. M2 only stores the series and checks them.
+M4 (the backtest) follows this contract: signals on adjusted prices, fills
+and P&L on raw prices plus the action table. See [backtest](backtest.md).
 
 ## Adjustment
 
